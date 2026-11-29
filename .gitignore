@@ -1,0 +1,8 @@
+# Raw streaming history contains IP addresses — never commit it.
+data/
+.venv/
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+.DS_Store
+.commandcode/
