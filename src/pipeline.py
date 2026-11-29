@@ -15,6 +15,8 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 import pandas as pd
 import seaborn as sns
 from sklearn.cluster import KMeans
@@ -47,13 +49,12 @@ PLAY_COLUMNS = [
 ]
 
 MIN_MS_PLAYED = 30_000
+SESSION_GAP = pd.Timedelta(minutes=30)
 WIB_OFFSET = pd.Timedelta(hours=7)
 RANDOM_STATE = 42
 
 
-# --------------------------------------------------------------------------- #
 # Load
-# --------------------------------------------------------------------------- #
 def load_plays(raw_dir: Path = RAW_DIR) -> pd.DataFrame:
     """Load and concatenate every Extended Streaming History JSON part."""
     files = sorted(Path(raw_dir).glob("*.json"))
@@ -115,13 +116,20 @@ def join_features(plays: pd.DataFrame, features: pd.DataFrame) -> pd.DataFrame:
     return merged[matched].reset_index(drop=True)
 
 
-# --------------------------------------------------------------------------- #
 # Clean
-# --------------------------------------------------------------------------- #
 def dedupe_plays(plays: pd.DataFrame) -> pd.DataFrame:
-    """Duplicate (ts, spotify_track_uri) pairs are replays logged twice."""
+    """Duplicate (ts, spotify_track_uri) pairs are the same play logged twice.
+
+    Keep the longest ms_played in each group: the duplicates are often a real
+    listen plus an interrupted fragment logged as 0 ms, so keep="first" would
+    arbitrarily discard the listen and hand a 0 ms row to the 30 s filter.
+    """
     before = len(plays)
-    deduped = plays.drop_duplicates(subset=["ts", "spotify_track_uri"], keep="first")
+    deduped = (
+        plays.sort_values("ms_played", ascending=False, kind="stable")
+        .drop_duplicates(subset=["ts", "spotify_track_uri"], keep="first")
+        .reset_index(drop=True)
+    )
     print(
         f"Dedupe on (ts, spotify_track_uri): {before:,} -> {len(deduped):,} "
         f"(removed {before - len(deduped):,})"
@@ -140,9 +148,22 @@ def filter_ms_played(plays: pd.DataFrame, min_ms: int = MIN_MS_PLAYED) -> pd.Dat
     return kept.reset_index(drop=True)
 
 
+def order_by_time(plays: pd.DataFrame) -> pd.DataFrame:
+    """Chronological order with a total tiebreak.
+
+    Tied ``ts`` values are common (2,712 in the raw history), and
+    ``sort_values("ts")`` defaults to an unstable quicksort, so tied plays can
+    be permuted arbitrarily. Sorting by ``(ts, spotify_track_uri)`` makes the
+    play sequence — and anything derived from adjacency — reproducible.
+    """
+    return plays.sort_values(["ts", "spotify_track_uri"], kind="stable").reset_index(
+        drop=True
+    )
+
+
 def add_time_columns(plays: pd.DataFrame) -> pd.DataFrame:
     """Sort by time, parse UTC timestamps, derive Jakarta (UTC+7) hours."""
-    ordered = plays.sort_values("ts").reset_index(drop=True)
+    ordered = order_by_time(plays)
     ordered["ts_utc"] = pd.to_datetime(ordered["ts"], utc=True, format="ISO8601")
     ordered["hour_wib"] = (ordered["ts_utc"] + WIB_OFFSET).dt.hour
     ordered["year"] = ordered["ts_utc"].dt.year
@@ -153,14 +174,12 @@ def per_year_counts(plays: pd.DataFrame) -> pd.Series:
     counts = plays.groupby("year").size().rename("plays")
     print("Plays per year after cleaning:")
     for year, count in counts.items():
-        print(f"  {int(year)}  {count:>7,}")
+        print(f"  {year:>4}  {count:>7,}")
     print(f"  total {len(plays):>7,}")
     return counts
 
 
-# --------------------------------------------------------------------------- #
 # Cluster on audio features
-# --------------------------------------------------------------------------- #
 def unique_track_features(plays: pd.DataFrame) -> pd.DataFrame:
     """One row per track so popular tracks do not dominate the metrics."""
     tracks = (
@@ -203,7 +222,7 @@ def sweep_clusters(
 
 def pick_k(sweep: pd.DataFrame) -> int:
     """Highest silhouette wins; DBI is reported alongside and not overridden."""
-    best = sweep.loc[sweep["silhouette"].idxmax()]
+    best = sweep.iloc[sweep["silhouette"].to_numpy().argmax()]
     print(
         f"Chosen k={int(best['k'])} (silhouette={best['silhouette']:.4f}, "
         f"DBI={best['davies_bouldin']:.4f})"
@@ -227,7 +246,7 @@ def fit_clusters(
     shares = labelled_plays["cluster"].value_counts().sort_index()
     print(
         "Plays per listening mode: "
-        + ", ".join(f"{int(cluster)}={count:,}" for cluster, count in shares.items())
+        + ", ".join(f"{cluster}={count:,}" for cluster, count in shares.items())
     )
     return labelled_plays, labelled_tracks, model, matrix
 
@@ -243,9 +262,7 @@ def pca_projection(matrix: np.ndarray) -> tuple[np.ndarray, PCA]:
     return projected, pca
 
 
-# --------------------------------------------------------------------------- #
 # Profiles and dynamics
-# --------------------------------------------------------------------------- #
 def cluster_profile(plays: pd.DataFrame, tracks: pd.DataFrame) -> pd.DataFrame:
     profile = tracks.groupby("cluster")[FEATURE_COLUMNS].mean()
     profile["n_tracks"] = tracks.groupby("cluster").size()
@@ -255,11 +272,21 @@ def cluster_profile(plays: pd.DataFrame, tracks: pd.DataFrame) -> pd.DataFrame:
 
 
 def transition_matrix(plays: pd.DataFrame) -> pd.DataFrame:
-    """P(next mode | current mode) over the ts-sorted play sequence."""
-    ordered = plays.sort_values("ts")
+    """P(next mode | current mode) over adjacent plays within a listening session.
+
+    A pair is dropped if it spans more than SESSION_GAP (a new session, not a
+    next play) or repeats the same track (a replay, a self-transition by construction).
+    """
+    ordered = order_by_time(plays)
     current = ordered["cluster"]
     following = current.shift(-1)
-    valid = following.notna()
+    gap = ordered["ts_utc"].shift(-1) - ordered["ts_utc"]
+    replay = ordered["track_id"] == ordered["track_id"].shift(-1)
+    valid = following.notna() & (gap <= SESSION_GAP) & ~replay
+    print(
+        f"Transition pairs used: {valid.sum():,} / {following.notna().sum():,} "
+        f"(session gap <= {SESSION_GAP}, replays excluded)"
+    )
     matrix = pd.crosstab(
         current[valid], following[valid].astype(int), normalize="index"
     )
@@ -274,10 +301,8 @@ def hourly_proportions(plays: pd.DataFrame) -> pd.DataFrame:
     return counts.div(counts.sum(axis=1), axis=0)
 
 
-# --------------------------------------------------------------------------- #
 # Plots
-# --------------------------------------------------------------------------- #
-def _finish(fig: plt.Figure, name: str) -> Path:
+def _finish(fig: Figure, name: str) -> Path:
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     path = FIG_DIR / name
     fig.tight_layout()
@@ -313,7 +338,7 @@ def plot_pca(projected: np.ndarray, labels: np.ndarray, k: int) -> Path:
         linewidths=0,
     )
     handles = [
-        plt.Line2D(
+        Line2D(
             [], [], marker="o", linestyle="", color=palette[label],
             label=f"mode {label}", markersize=7,
         )
@@ -367,9 +392,7 @@ def plot_hourly(hourly: pd.DataFrame) -> Path:
     return _finish(fig, "hourly.png")
 
 
-# --------------------------------------------------------------------------- #
 # Orchestration
-# --------------------------------------------------------------------------- #
 def build_outputs(
     plays: pd.DataFrame,
     tracks: pd.DataFrame,
