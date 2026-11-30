@@ -1,6 +1,6 @@
 # spotify-listening-modes
 
-Clustering ~7 years of personal Spotify streaming history into **two listening
+Clustering ~8,6 years of personal Spotify streaming history into **two listening
 modes** — an energetic/produced mode and an acoustic/mellow one — then showing
 *when* each mode appears across the day and *how sticky* each mode is.
 
