@@ -13,8 +13,7 @@ modes** — an energetic/produced mode and an acoustic/mellow one — then showi
 - KMeans on five Spotify audio features (`danceability, energy, valence,
   acousticness, tempo`, MinMax-scaled) swept `k = 2..9`. Both silhouette
   (0.384) and Davies–Bouldin (1.042) pick **`k = 2`**.
-- Mode 0 = energetic/produced, 58.5% of plays. Mode 1 = acoustic/mellow,
-  41.5% of plays.
+- **Loud & Produced** = 58.5% of plays. **Acoustic & Mellow** = 41.5% of plays.
 
 ## Data
 
@@ -36,8 +35,8 @@ overridden).
 
 | mode | danceability | energy | valence | acousticness | tempo | tracks | plays |
 |---|---|---|---|---|---|---|---|
-| 0 — energetic | 0.578 | **0.727** | 0.465 | 0.098 | 124.9 | 1,096 | 21,949 |
-| 1 — acoustic | 0.563 | 0.356 | 0.295 | **0.709** | 116.0 | 562 | 15,593 |
+| 0 — Loud & Produced | 0.578 | **0.727** | 0.465 | 0.098 | 124.9 | 1,096 | 21,949 |
+| 1 — Acoustic & Mellow | 0.563 | 0.356 | 0.295 | **0.709** | 116.0 | 562 | 15,593 |
 
 The low absolute silhouette is honest: these features form a continuous
 spectrum, not isolated islands. The PCA plot shows two clouds sitting side by
@@ -49,13 +48,15 @@ side along PC1, which is exactly the "opposite ends of one axis" reading.
 
 P(next mode | current mode), on the timestamp-sorted play sequence:
 
-| from → to | mode 0 | mode 1 |
+| from → to | Loud & Produced | Acoustic & Mellow |
 |---|---|---|
-| **mode 0** | **0.76** | 0.24 |
-| **mode 1** | 0.33 | **0.67** |
+| **Loud & Produced** | **0.76** | 0.24 |
+| **Acoustic & Mellow** | 0.33 | **0.67** |
 
 Pairs are counted only when the next play starts within 30 minutes of the
-previous one and is a different track (31,502 of 37,541 adjacent pairs). Replays
+previous one and is a different track (31,477 of 37,541 adjacent pairs). Music
+plays dropped at the feature join or the 30 s filter do not break the chain;
+a podcast or audiobook started between the two plays does. Replays
 are excluded because repeating a song is a self-transition by construction. Within
 that, staying put is the most likely transition for both modes, so the listener
 tends to settle into one mode for a stretch. The effect is stronger for the
@@ -68,8 +69,9 @@ energetic mode (0.76) than the acoustic one (0.67).
 Using `hour_wib = ts + 7h` (listener is `conn_country = ID`), the energetic mode
 owns the evening — it peaks at **17:00 with 68.7%** of plays — while the
 acoustic mode peaks at **06:00 with 58.0%** and bottoms out at exactly the
-energetic peak (31.3% at 17:00). Evening 17–22 is 65.1% energetic; that share
-falls to 52.7% overnight.
+energetic peak (31.3% at 17:00). Evening 17–22 averages 65.1% energetic
+(mean of the per-hour shares plotted below; pooling all plays instead gives 64.8%),
+falling to 52.7% over 00–05.
 
 ## Pipeline
 
@@ -87,7 +89,9 @@ falls to 52.7% overnight.
 6. **Sort by `(ts, spotify_track_uri)`**, parse UTC, add `hour_wib`. Ties in `ts`
    are common, so the URI is the tiebreak that makes the play order total.
 7. **Cluster** unique tracks, sweep `k = 2..9`, pick by silhouette.
-8. **Outputs** — PCA scatter, cluster profile, transition matrix, hourly mix.
+8. **Outputs** — PCA scatter, cluster profile, transition matrix (podcast and
+   audiobook records break a session; unfeatured or short music plays do not),
+   hourly mix.
 
 ## Results
 

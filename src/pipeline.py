@@ -52,6 +52,10 @@ MIN_MS_PLAYED = 30_000
 SESSION_GAP = pd.Timedelta(minutes=30)
 WIB_OFFSET = pd.Timedelta(hours=7)
 RANDOM_STATE = 42
+MODE_NAMES = {
+    0: "Loud & Produced",
+    1: "Acoustic & Mellow"}
+
 
 
 # Load
@@ -271,11 +275,27 @@ def cluster_profile(plays: pd.DataFrame, tracks: pd.DataFrame) -> pd.DataFrame:
     return profile.reset_index()
 
 
-def transition_matrix(plays: pd.DataFrame) -> pd.DataFrame:
+def interruption_ts(plays: pd.DataFrame) -> np.ndarray:
+    """Sorted start times of podcast/audiobook records (rows with no track URI).
+
+    Naive-UTC datetime64 for `np.searchsorted`. These rows never reach the
+    labelled frame, but a podcast started between two songs ends the session.
+    """
+    ts = pd.to_datetime(
+        plays.loc[plays["spotify_track_uri"].isna(), "ts"], utc=True, format="ISO8601"
+    )
+    return np.sort(ts.dt.tz_localize(None).to_numpy())
+
+
+def transition_matrix(
+    plays: pd.DataFrame, breaks: np.ndarray | None = None
+) -> pd.DataFrame:
     """P(next mode | current mode) over adjacent plays within a listening session.
 
     A pair is dropped if it spans more than SESSION_GAP (a new session, not a
-    next play) or repeats the same track (a replay, a self-transition by construction).
+    next play), repeats the same track (a replay, a self-transition by
+    construction), or has a podcast/audiobook record between its two plays.
+    Unfeatured music does not break the chain; podcast/audiobook does.
     """
     ordered = order_by_time(plays)
     current = ordered["cluster"]
@@ -283,9 +303,18 @@ def transition_matrix(plays: pd.DataFrame) -> pd.DataFrame:
     gap = ordered["ts_utc"].shift(-1) - ordered["ts_utc"]
     replay = ordered["track_id"] == ordered["track_id"].shift(-1)
     valid = following.notna() & (gap <= SESSION_GAP) & ~replay
+    rule = "session gap, replays"
+    if breaks is not None:
+        starts = ordered["ts_utc"].dt.tz_localize(None).to_numpy()
+        ends = ordered["ts_utc"].shift(-1).dt.tz_localize(None).to_numpy()
+        blocked = np.searchsorted(breaks, ends, "left") > np.searchsorted(
+            breaks, starts, "right"
+        )
+        valid &= ~blocked
+        rule += ", podcast/audiobook breaks"
     print(
         f"Transition pairs used: {valid.sum():,} / {following.notna().sum():,} "
-        f"(session gap <= {SESSION_GAP}, replays excluded)"
+        f"({rule} excluded)"
     )
     matrix = pd.crosstab(
         current[valid], following[valid].astype(int), normalize="index"
@@ -340,7 +369,7 @@ def plot_pca(projected: np.ndarray, labels: np.ndarray, k: int) -> Path:
     handles = [
         Line2D(
             [], [], marker="o", linestyle="", color=palette[label],
-            label=f"mode {label}", markersize=7,
+            label=MODE_NAMES.get(label, f"mode {label}"), markersize=7,
         )
         for label in range(k)
     ]
@@ -353,6 +382,7 @@ def plot_pca(projected: np.ndarray, labels: np.ndarray, k: int) -> Path:
 
 def plot_transition_heatmap(matrix: pd.DataFrame) -> Path:
     fig, ax = plt.subplots(figsize=(6.5, 5))
+    matrix = matrix.rename(index=MODE_NAMES, columns=MODE_NAMES)
     sns.heatmap(
         matrix,
         annot=True,
@@ -380,7 +410,7 @@ def plot_hourly(hourly: pd.DataFrame) -> Path:
             marker="o",
             markersize=3,
             color=colours[position],
-            label=f"mode {cluster}",
+            label=MODE_NAMES.get(int(cluster), f"mode {cluster}"),
         )
     ax.set_xticks(range(0, 24, 2))
     ax.set_xlim(-0.5, 23.5)
@@ -399,12 +429,13 @@ def build_outputs(
     model: KMeans,
     matrix: np.ndarray,
     k: int,
+    breaks: np.ndarray | None = None,
 ) -> dict[str, Path]:
     TABLE_DIR.mkdir(parents=True, exist_ok=True)
 
     projected, _ = pca_projection(matrix)
     profile = cluster_profile(plays, tracks)
-    transitions = transition_matrix(plays)
+    transitions = transition_matrix(plays, breaks)
     hourly = hourly_proportions(plays)
 
     profile_path = TABLE_DIR / "cluster_profile.csv"
@@ -424,8 +455,9 @@ def build_outputs(
 
 def run_pipeline() -> dict:
     print("== Load ==")
-    plays = load_plays()
-    plays = attach_track_id(plays)
+    raw = load_plays()
+    plays = attach_track_id(raw)
+    breaks = interruption_ts(raw)
     features = load_features()
 
     print("\n== Join ==")
@@ -446,7 +478,7 @@ def run_pipeline() -> dict:
 
     print("\n== Outputs ==")
     plot_sweep(sweep)
-    figures = build_outputs(plays, tracks, model, matrix, k)
+    figures = build_outputs(plays, tracks, model, matrix, k, breaks)
 
     return {
         "plays": plays,
@@ -466,3 +498,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
