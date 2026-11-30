@@ -38,6 +38,8 @@ overridden).
 | 0 — Loud & Produced | 0.578 | **0.727** | 0.465 | 0.098 | 124.9 | 1,096 | 21,949 |
 | 1 — Acoustic & Mellow | 0.563 | 0.356 | 0.295 | **0.709** | 116.0 | 562 | 15,593 |
 
+![Silhouette sweep](reports/figures/silhouette.png)
+
 The low absolute silhouette is honest: these features form a continuous
 spectrum, not isolated islands. The PCA plot shows two clouds sitting side by
 side along PC1, which is exactly the "opposite ends of one axis" reading.
